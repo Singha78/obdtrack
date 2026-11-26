@@ -201,18 +201,23 @@ final class DemoTransport: ELMTransport {
             }
         }
         switch cmd {
-        case "0100": return "4100FFFFFFFF"
-        case "0120": return "4120FFFFFFFF"
-        case "0140": return "4140FFFFFFFF"
         case "03": return "4302013304 20"
         case "04": return "44"
         default: break
         }
-        guard cmd.count == 4, cmd.hasPrefix("01"),
-              let code = UInt8(cmd.dropFirst(2), radix: 16),
-              let pid = PID(rawValue: code) else { return "NO DATA" }
-        let bytes = pid.encode(simulatedValue(pid))
-        return pid.header + bytes.map { String(format: "%02X", Int($0)) }.joined()
+        guard cmd.hasPrefix("01") else { return "?" }
+        var hex = String(cmd.dropFirst(2))
+        if hex.count % 2 == 1 { hex.removeLast() } // suffixe "nombre de réponses"
+        let codes = ELMParser.bytes(hex)
+        if codes.count == 1, [0x00, 0x20, 0x40, 0x60].contains(codes[0]) {
+            return String(format: "41%02XFFFFFFF", Int(codes[0])) + (codes[0] == 0x60 ? "E" : "F")
+        }
+        var out = "41"
+        for c in codes {
+            guard let pid = PID(rawValue: c) else { continue }
+            out += String(format: "%02X", Int(c)) + pid.encode(simulatedValue(pid)).map { String(format: "%02X", Int($0)) }.joined()
+        }
+        return out == "41" ? "NO DATA" : out
     }
 
     private func simulatedValue(_ pid: PID) -> Double {
@@ -224,13 +229,16 @@ final class DemoTransport: ELMTransport {
         switch pid {
         case .rpm: return rpm
         case .speed: return 60 + 45 * (1 - cos(2 * .pi * t / 36))
-        case .throttle: return accel ? 96 : 4
-        case .load: return accel ? 88 : 18
+        case .throttle, .relThrottle, .throttleB, .throttleCmd: return accel ? 96 : 4
+        case .pedal: return accel ? 100 : 0
+        case .pedalD, .pedalE: return accel ? 80 : 15
+        case .load, .absLoad: return accel ? 88 : 18
         case .map: return accel ? 100 + 80 * min(1, phase / 0.3) : 35
         case .baro: return 101
         case .coolant: return min(92, 55 + t / 2)
         case .oilTemp: return min(108, 50 + t / 3)
         case .iat: return 31
+        case .ambient: return 12
         case .maf: return rpm / 7000 * (accel ? 160 : 25)
         case .timing: return accel ? 14 : 28
         case .stft: return accel ? -2 : 3
@@ -238,6 +246,20 @@ final class DemoTransport: ELMTransport {
         case .fuelLevel: return 62
         case .voltage: return 14.1
         case .lambda: return accel ? 0.82 : 1.0
+        case .lambdaB1S1: return accel ? 0.84 : 1.0 + 0.02 * sin(t * 6)
+        case .o2B1S1: return 0.45 + 0.4 * sin(t * 6)
+        case .o2B1S2: return 0.7
+        case .catTemp: return accel ? 780 : 620
+        case .fuelRate: return rpm / 7000 * (accel ? 35 : 4)
+        case .torqueDemand: return accel ? 95 : 0
+        case .torqueActual: return accel ? 90 : 5
+        case .torqueRef: return 320
+        case .railPressure: return 55
+        case .fuelPressure: return 300
+        case .ethanol: return 10
+        case .egr: return 0
+        case .runTime: return t
+        case .distSinceClear: return 1234
         }
     }
 }

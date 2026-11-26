@@ -6,10 +6,13 @@ App iPhone (iOS 17+) : lecture OBD2, dashboard moteur, chrono GPS pour les track
 
 | Onglet | Contenu |
 |---|---|
-| 🔧 Moteur | Compte-tours avec zone rouge, shift light, vitesse, eau, huile, admission, papillon, charge, pression turbo, batterie, lambda, débit d'air, avance, corrections carburant, niveau carburant |
-| ⏱️ Chrono | Temps au tour en direct, delta vs meilleur tour, dernier / meilleur, liste des tours, carte satellite avec trace |
-| 🏁 Sessions | Historique, trace colorée par vitesse, graphes vitesse et régime, export CSV |
-| ⚙️ Réglages | Adaptateur (Bluetooth LE, WiFi, Démo), lecture et effacement des codes défaut, zone rouge, shift light, GPS démo |
+| 🔧 Moteur | Compte-tours, shift light, vitesse et tuiles personnalisables (icône ⚙︎ ou tuile « + ») parmi ~38 valeurs OBD |
+| 🏁 Piste | Temps au tour, delta, dernier / meilleur, régime, vitesse et valeurs moteur choisies, sur un seul écran |
+| ⏱️ Chrono | Pose de la ligne, chrono détaillé, liste des tours, carte satellite avec trace |
+| 📂 Sessions | Trace colorée par vitesse, courbes pédale / papillon, télémétrie de chaque canal, export CSV |
+| ⚙️ Réglages | Adaptateur (Bluetooth LE, WiFi, Démo), protocole et vitesse de lecture, codes défaut, zone rouge, GPS démo |
+
+Vitesse de lecture : en CAN, l'app interroge directement le calculateur moteur et groupe jusqu'à 6 valeurs par requête. Régime, vitesse, papillon et pédale sont lus à chaque cycle ; les autres valeurs affichées à tour de rôle. Moins de tuiles = lecture plus rapide.
 
 Seuls les capteurs que le calculateur annonce comme supportés s'affichent.
 

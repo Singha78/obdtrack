@@ -20,6 +20,7 @@ final class LapTimer: ObservableObject {
     private struct ProfilePoint { let d: Double; let t: Double }
 
     private var samples: [Sample] = []
+    private var engine: [EngineSample] = []
     private var sessionStart = Date()
     private var lastLoc: CLLocation?
     private var lapDistance = 0.0
@@ -69,6 +70,7 @@ final class LapTimer: ObservableObject {
 
     func startSession() {
         samples = []
+        engine = []
         laps = []
         trace = []
         delta = nil
@@ -87,7 +89,30 @@ final class LapTimer: ObservableObject {
         lapStart = nil
         delta = nil
         guard !samples.isEmpty else { return nil }
-        return Session(id: UUID(), date: sessionStart, track: track, laps: laps, samples: samples, line: line)
+        return Session(id: UUID(), date: sessionStart, track: track, laps: laps, samples: samples,
+                       line: line, engine: engine.isEmpty ? nil : engine)
+    }
+
+    func stopAndSave(track: String, store: SessionStore) -> String {
+        guard let s = stopSession(track: track) else { return "Session vide, rien d'enregistré" }
+        store.save(s)
+        return "Session enregistrée · \(s.laps.count) tours"
+    }
+
+    /// Télémétrie moteur : appelé à chaque cycle de lecture OBD (bien plus souvent que le GPS).
+    func recordEngine(_ values: [PID: Double]) {
+        guard running, !values.isEmpty else { return }
+        var v: [String: Double] = [:]
+        for (p, x) in values { v[p.spec.key] = x }
+        let gs = lastLoc.map { max(0, $0.speed) * 3.6 }
+        engine.append(EngineSample(
+            t: Date().timeIntervalSince(sessionStart),
+            lap: lapStart == nil ? 0 : currentLapNumber,
+            lat: lastLoc?.coordinate.latitude,
+            lon: lastLoc?.coordinate.longitude,
+            gs: gs,
+            v: v
+        ))
     }
 
     // MARK: Traitement de chaque point GPS

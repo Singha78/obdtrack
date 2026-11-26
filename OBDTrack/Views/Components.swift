@@ -48,7 +48,7 @@ struct RPMGauge: View {
                                         startAngle: .degrees(135), endAngle: .degrees(405)),
                         style: StrokeStyle(lineWidth: lw, lineCap: .round))
                     .shadow(color: inRed ? Color.red : Color.orange.opacity(0.6), radius: inRed ? 14 : 6)
-                    .animation(.linear(duration: 0.2), value: frac)
+                    .animation(.linear(duration: 0.08), value: frac)
 
                 ZStack {
                     ForEach(0...Int(maxRPM / 1000), id: \.self) { k in
@@ -115,25 +115,28 @@ struct ShiftLights: View {
 }
 
 struct Metric: Identifiable {
-    let id: String
+    let key: String
+    let title: String
     let value: String
     let unit: String
     var color: Color = .white
     var progress: Double?
+    var id: String { key }
 }
 
 struct MetricTile: View {
     let metric: Metric
+    var compact = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(metric.id.uppercased())
+            Text(metric.title.uppercased())
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(metric.value)
-                    .font(.system(size: 28, weight: .bold, design: .rounded))
+                    .font(.system(size: compact ? 34 : 28, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(metric.color)
                     .lineLimit(1)
@@ -147,10 +150,58 @@ struct MetricTile: View {
                     .tint(metric.color)
             }
         }
-        .padding(12)
+        .padding(compact ? 10 : 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.06)))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(metric.color.opacity(0.25), lineWidth: 1))
+    }
+}
+
+/// Tuile "+" pour ajouter des valeurs.
+struct AddTile: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: "plus.circle.fill").font(.title2)
+                Text("Ajouter").font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(.orange)
+            .frame(maxWidth: .infinity, minHeight: 70)
+            .background(
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(Color.orange.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Barre de régime horizontale (écran Piste).
+struct RPMBar: View {
+    let rpm: Double
+    let maxRPM: Double
+    let redline: Double
+
+    var body: some View {
+        GeometryReader { g in
+            let w = g.size.width
+            let f = min(max(rpm / maxRPM, 0), 1)
+            let rf = min(max(redline / maxRPM, 0), 1)
+            ZStack(alignment: .leading) {
+                Rectangle().fill(Color.white.opacity(0.08))
+                Rectangle().fill(Color.red.opacity(0.3))
+                    .frame(width: w * (1 - rf))
+                    .offset(x: w * rf)
+                LinearGradient(colors: [.green, .yellow, .orange, .red], startPoint: .leading, endPoint: .trailing)
+                    .mask(alignment: .leading) {
+                        Rectangle().frame(width: w * f)
+                    }
+                    .animation(.linear(duration: 0.08), value: f)
+            }
+            .clipShape(Capsule())
+        }
     }
 }
 

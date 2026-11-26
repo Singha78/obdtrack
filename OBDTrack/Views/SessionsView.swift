@@ -41,6 +41,15 @@ struct SessionDetailView: View {
     @EnvironmentObject var store: SessionStore
     let session: Session
     @State private var csvURL: URL?
+    @State private var channels: [String] = []
+    @State private var channel = "rpm"
+
+    private struct ChartPoint: Identifiable {
+        let id: Int
+        let t: Double
+        let v: Double
+        let name: String
+    }
 
     private struct Segment: Identifiable {
         let id: Int
@@ -76,6 +85,51 @@ struct SessionDetailView: View {
         let s = session.samples
         let step = max(1, s.count / 500)
         return stride(from: 0, to: s.count, by: step).map { s[$0] }
+    }
+
+    /// Valeur d'un ancien point GPS (sessions enregistrées avant la télémétrie complète).
+    private func legacy(_ s: Sample, _ key: String) -> Double? {
+        switch key {
+        case "rpm": return s.rpm
+        case "throttle": return s.throttle
+        case "speed": return s.obdSpeed
+        case "coolant": return s.coolant
+        default: return nil
+        }
+    }
+
+    /// Série temporelle d'un canal, réduite à 800 points max.
+    private func series(_ key: String, name: String) -> [(t: Double, v: Double, name: String)] {
+        var pts: [(t: Double, v: Double, name: String)] = []
+        if let e = session.engine, !e.isEmpty {
+            pts = e.compactMap { x in x.v[key].map { (t: x.t, v: $0, name: name) } }
+        } else {
+            pts = session.samples.compactMap { x in legacy(x, key).map { (t: x.t, v: $0, name: name) } }
+        }
+        let step = max(1, pts.count / 800)
+        return stride(from: 0, to: pts.count, by: step).map { pts[$0] }
+    }
+
+    private func points(_ list: [(t: Double, v: Double, name: String)]) -> [ChartPoint] {
+        list.enumerated().map { ChartPoint(id: $0.offset, t: $0.element.t, v: $0.element.v, name: $0.element.name) }
+    }
+
+    private var pedalKey: String? {
+        if channels.contains("pedal") { return "pedal" }
+        if channels.contains("pedal_d") { return "pedal_d" }
+        return nil
+    }
+
+    private func findChannels() -> [String] {
+        var present = Set<String>()
+        if let e = session.engine, !e.isEmpty {
+            for x in e { present.formUnion(x.v.keys) }
+        } else {
+            for k in ["rpm", "throttle", "speed", "coolant"] where session.samples.contains(where: { legacy($0, k) != nil }) {
+                present.insert(k)
+            }
+        }
+        return PID.allCases.map { $0.spec.key }.filter { present.contains($0) }
     }
 
     var body: some View {
@@ -127,13 +181,30 @@ struct SessionDetailView: View {
                 .frame(height: 180)
             }
 
-            if session.samples.contains(where: { $0.rpm != nil }) {
-                Section("Régime (tr/min)") {
-                    Chart(chartSamples.filter { $0.rpm != nil }, id: \.t) { x in
-                        LineMark(x: .value("Temps (s)", x.t), y: .value("tr/min", x.rpm ?? 0))
+            if channels.contains("throttle") || pedalKey != nil {
+                Section("Pédale et papillon (%)") {
+                    Chart(points(series(pedalKey ?? "", name: "Pédale") + series("throttle", name: "Papillon"))) { p in
+                        LineMark(x: .value("Temps (s)", p.t), y: .value("%", p.v), series: .value("Canal", p.name))
+                            .foregroundStyle(by: .value("Canal", p.name))
+                    }
+                    .chartForegroundStyleScale(["Pédale": Color.green, "Papillon": Color.orange])
+                    .chartYScale(domain: 0...100)
+                    .frame(height: 180)
+                }
+            }
+
+            if !channels.isEmpty {
+                Section("Télémétrie") {
+                    Picker("Canal", selection: $channel) {
+                        ForEach(channels, id: \.self) { k in
+                            Text(PID(key: k)?.spec.name ?? k).tag(k)
+                        }
+                    }
+                    Chart(points(series(channel, name: channel))) { p in
+                        LineMark(x: .value("Temps (s)", p.t), y: .value("Valeur", p.v))
                             .foregroundStyle(.red)
                     }
-                    .frame(height: 180)
+                    .frame(height: 200)
                 }
             }
 
@@ -149,7 +220,11 @@ struct SessionDetailView: View {
         }
         .navigationTitle(session.track)
         .navigationBarTitleDisplayMode(.inline)
-        .task { csvURL = store.exportCSV(session) }
+        .task {
+            channels = findChannels()
+            if !channels.contains(channel), let first = channels.first { channel = first }
+            csvURL = store.exportCSV(session)
+        }
     }
 
     private func row(_ title: String, _ value: String) -> some View {

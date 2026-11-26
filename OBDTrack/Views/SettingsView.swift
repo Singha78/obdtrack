@@ -38,6 +38,9 @@ struct SettingsView: View {
                 if !obd.elmVersion.isEmpty {
                     Section("Adaptateur") {
                         LabeledContent("Version", value: obd.elmVersion)
+                        LabeledContent("Protocole", value: obd.protocolName)
+                        LabeledContent("Mode de lecture", value: obd.speedMode)
+                        LabeledContent("Rafraîchissement", value: String(format: "%.0f Hz", obd.refreshHz))
                         LabeledContent("Capteurs détectés", value: "\(obd.supported.count)")
                     }
                 }

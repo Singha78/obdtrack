@@ -13,7 +13,7 @@ enum ConnectionKind: String, CaseIterable, Identifiable {
     }
 }
 
-/// Pilote l'adaptateur : initialisation ELM327, détection des capteurs, lecture en boucle, défauts.
+/// Pilote l'adaptateur : initialisation ELM327, détection des capteurs, lecture rapide en boucle, défauts.
 @MainActor
 final class OBDManager: ObservableObject {
     @Published private(set) var state: LinkState = .disconnected
@@ -23,15 +23,30 @@ final class OBDManager: ObservableObject {
     @Published private(set) var devices: [DiscoveredDevice] = []
     @Published private(set) var dtcs: [String]?
     @Published private(set) var elmVersion = ""
+    @Published private(set) var protocolName = ""
+    @Published private(set) var speedMode = ""
+    /// Fréquence de mise à jour des valeurs rapides (régime, vitesse, papillon, pédale), en Hz.
     @Published private(set) var refreshHz: Double = 0
     @Published private(set) var isReadingDTC = false
+
+    /// Appelé après chaque cycle de lecture rapide (sert à la télémétrie).
+    var onCycle: (@MainActor ([PID: Double]) -> Void)?
 
     private var transport: ELMTransport?
     private var ble: BLETransport?
     private var pollTask: Task<Void, Never>?
     private var isCAN = true
+    private var multiPID = false
+    private var countSuffix = false
 
     var isActive: Bool { state == .connected || state == .connecting }
+
+    private static let protocolNames: [String: String] = [
+        "1": "SAE J1850 PWM", "2": "SAE J1850 VPW", "3": "ISO 9141-2 (K-line)",
+        "4": "ISO 14230-4 KWP (K-line)", "5": "ISO 14230-4 KWP rapide (K-line)",
+        "6": "CAN 11 bits 500 kb/s", "7": "CAN 29 bits 500 kb/s",
+        "8": "CAN 11 bits 250 kb/s", "9": "CAN 29 bits 250 kb/s"
+    ]
 
     private var bleTransport: BLETransport {
         if let ble { return ble }
@@ -117,16 +132,19 @@ final class OBDManager: ObservableObject {
         }
     }
 
-    // MARK: Initialisation puis boucle de lecture
+    // MARK: Initialisation
 
     private func run() async {
         guard let t = transport else { return }
+        multiPID = false
+        countSuffix = false
         do {
             let z = try await t.send("ATZ", timeout: 5)
             elmVersion = z.components(separatedBy: .newlines)
                 .first(where: { $0.uppercased().contains("ELM") })?
                 .trimmingCharacters(in: .whitespaces) ?? "ELM327"
-            for cmd in ["ATE0", "ATL0", "ATS0", "ATH0", "ATAT1", "ATSP0"] {
+            // Écho off, sans espaces ni en-têtes, timing adaptatif agressif, protocole auto
+            for cmd in ["ATE0", "ATL0", "ATS0", "ATH0", "ATAT2", "ATSP0"] {
                 _ = try? await t.send(cmd, timeout: 2)
             }
 
@@ -137,21 +155,26 @@ final class OBDManager: ObservableObject {
                 return
             }
             var sup = Self.decodeBitmap(bitmap, base: 0x00)
-            if sup.contains(0x20), let r2 = try? await t.send("0120", timeout: 3),
-               let b2 = ELMParser.payload(r2, header: "4120") {
-                sup.formUnion(Self.decodeBitmap(b2, base: 0x20))
-            }
-            if sup.contains(0x40), let r3 = try? await t.send("0140", timeout: 3),
-               let b3 = ELMParser.payload(r3, header: "4140") {
-                sup.formUnion(Self.decodeBitmap(b3, base: 0x40))
+            for base: UInt8 in [0x20, 0x40, 0x60] {
+                guard sup.contains(base) else { break }
+                let cmd = String(format: "01%02X", Int(base))
+                let hdr = String(format: "41%02X", Int(base))
+                guard let rr = try? await t.send(cmd, timeout: 3),
+                      let b = ELMParser.payload(rr, header: hdr) else { break }
+                sup.formUnion(Self.decodeBitmap(b, base: base))
             }
             supported = Set(PID.allCases.filter { sup.contains($0.rawValue) })
 
+            var proto = ""
             if let dp = try? await t.send("ATDPN", timeout: 2) {
-                var code = ELMParser.lines(dp).first ?? ""
-                if code.count == 2, code.hasPrefix("A") { code.removeFirst() }
-                isCAN = ["6", "7", "8", "9", "A", "B", "C"].contains(code)
+                proto = ELMParser.lines(dp).first ?? ""
+                if proto.count == 2, proto.hasPrefix("A") { proto.removeFirst() }
             }
+            isCAN = ["6", "7", "8", "9"].contains(proto)
+            protocolName = Self.protocolNames[proto] ?? "Inconnu (\(proto))"
+
+            status = "Optimisation de la vitesse…"
+            await probeFastModes(t, proto: proto)
 
             status = "Connecté · \(supported.count) capteurs"
             try await pollLoop(t)
@@ -160,40 +183,121 @@ final class OBDManager: ObservableObject {
         }
     }
 
+    /// Teste les modes rapides supportés par l'adaptateur et le calculateur.
+    private func probeFastModes(_ t: ELMTransport, proto: String) async {
+        var physical = false
+        // CAN 11 bits : on parle directement au calculateur moteur (7E0) au lieu de tous les calculateurs
+        if proto == "6" || proto == "8" {
+            if let ok = try? await t.send("ATSH7E0", timeout: 2), ok.uppercased().contains("OK"),
+               let r = try? await t.send("0100", timeout: 3),
+               ELMParser.payload(r, header: "4100") != nil {
+                physical = true
+            } else {
+                _ = try? await t.send("ATSH7DF", timeout: 2)
+            }
+        }
+        // Plusieurs PIDs dans une seule requête (CAN uniquement)
+        if physical, supported.contains(.rpm), supported.contains(.speed),
+           let r = try? await t.send("010C0D", timeout: 2) {
+            let m = ELMParser.multi(r)
+            multiPID = m[.rpm] != nil && m[.speed] != nil
+        }
+        // Suffixe "nombre de réponses" : l'ELM327 répond sans attendre d'autres calculateurs
+        if let probe = [PID.rpm, .speed, .coolant].first(where: { supported.contains($0) }),
+           let r = try? await t.send(probe.command + "1", timeout: 2),
+           ELMParser.payload(r, header: probe.header) != nil {
+            countSuffix = true
+        }
+        var modes: [String] = []
+        if physical { modes.append("adressage moteur direct") }
+        if multiPID { modes.append("requêtes groupées") }
+        if countSuffix { modes.append("réponse immédiate") }
+        speedMode = modes.isEmpty ? "mode standard" : modes.joined(separator: ", ")
+    }
+
+    // MARK: Boucle de lecture
+
+    /// Rapides : lus à chaque cycle. Lents : valeurs affichées, lues à tour de rôle.
+    private func pollPlan() -> (fast: [PID], slow: [PID]) {
+        let wanted = TileCatalog.wantedPIDs()
+        var fast: [PID] = [.rpm, .speed, .throttle, .pedal, .pedalD]
+        if wanted.contains(.map) { fast.append(.map) }
+        if supported.contains(.pedal) { fast.removeAll { $0 == .pedalD } }
+        fast = fast.filter { supported.contains($0) }
+        let slow = PID.allCases.filter { wanted.contains($0) && supported.contains($0) && !fast.contains($0) }
+        return (fast, slow)
+    }
+
+    private func command(for group: [PID]) -> String {
+        var cmd = "01" + group.map { String(format: "%02X", Int($0.rawValue)) }.joined()
+        if countSuffix { cmd += String(format: "%X", min(15, Self.expectedFrames(group))) }
+        return cmd
+    }
+
+    /// Nombre de trames CAN de la réponse (1 trame = 7 octets, puis 6 + 7 + 7…).
+    static func expectedFrames(_ group: [PID]) -> Int {
+        let total = 1 + group.reduce(0) { $0 + 1 + $1.spec.bytes }
+        if total <= 7 { return 1 }
+        return 1 + Int((Double(total - 6) / 7).rounded(.up))
+    }
+
     private func pollLoop(_ t: ELMTransport) async throws {
-        let fast = PID.allCases.filter { $0.isFast && supported.contains($0) }
-        let slow = PID.allCases.filter { !$0.isFast && supported.contains($0) }
         var cycle = 0
-        var count = 0
-        var windowStart = Date()
+        var frames = 0
+        var slowIndex = 0
         var timeouts = 0
+        var windowStart = Date()
 
         while !Task.isCancelled {
-            var batch = fast
-            if !slow.isEmpty { batch.append(slow[cycle % slow.count]) }
-            if batch.isEmpty {
-                try await Task.sleep(nanoseconds: 500_000_000)
+            let plan = pollPlan()
+            var requests: [[PID]] = []
+            if multiPID {
+                if !plan.fast.isEmpty { requests.append(Array(plan.fast.prefix(6))) }
+                if !plan.slow.isEmpty && cycle % 2 == 0 {
+                    let chunks = stride(from: 0, to: plan.slow.count, by: 5).map {
+                        Array(plan.slow[$0..<min($0 + 5, plan.slow.count)])
+                    }
+                    requests.append(chunks[slowIndex % chunks.count])
+                    slowIndex += 1
+                }
+            } else {
+                requests += plan.fast.map { [$0] }
+                if !plan.slow.isEmpty && cycle % 2 == 0 {
+                    requests.append([plan.slow[slowIndex % plan.slow.count]])
+                    slowIndex += 1
+                }
+            }
+            if requests.isEmpty {
+                try await Task.sleep(nanoseconds: 300_000_000)
                 continue
             }
-            for p in batch {
+
+            for group in requests {
                 if Task.isCancelled { return }
                 do {
-                    let r = try await t.send(p.command, timeout: 1.0)
+                    let r = try await t.send(command(for: group), timeout: 1.0)
                     timeouts = 0
-                    if let b = ELMParser.payload(r, header: p.header), let v = p.decode(b) {
-                        values[p] = v
+                    let parsed = ELMParser.multi(r)
+                    if !parsed.isEmpty {
+                        var v = values
+                        for (p, b) in parsed {
+                            if let x = p.decode(b) { v[p] = x }
+                        }
+                        values = v
                     }
-                    count += 1
                 } catch OBDError.timeout {
                     timeouts += 1
                     if timeouts > 5 { status = "L'adaptateur ne répond plus" }
                 }
             }
+
             cycle += 1
+            frames += 1
+            onCycle?(values)
             let dt = Date().timeIntervalSince(windowStart)
-            if dt > 2 {
-                refreshHz = Double(count) / dt
-                count = 0
+            if dt >= 1 {
+                refreshHz = Double(frames) / dt
+                frames = 0
                 windowStart = Date()
                 if timeouts == 0 { status = "Connecté · \(supported.count) capteurs" }
             }

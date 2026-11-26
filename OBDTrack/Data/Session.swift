@@ -22,6 +22,16 @@ struct Sample: Codable {
     let lap: Int
 }
 
+/// Point de télémétrie moteur (fréquence OBD), avec la dernière position GPS connue.
+struct EngineSample: Codable {
+    let t: Double
+    let lap: Int
+    let lat: Double?
+    let lon: Double?
+    let gs: Double?          // vitesse GPS km/h
+    let v: [String: Double]  // clé PID -> valeur
+}
+
 struct Session: Codable, Identifiable {
     let id: UUID
     let date: Date
@@ -29,6 +39,7 @@ struct Session: Codable, Identifiable {
     var laps: [Lap]
     var samples: [Sample]
     var line: FinishLine?
+    var engine: [EngineSample]?
 
     var bestLap: Lap? { laps.min { $0.time < $1.time } }
     var maxSpeed: Double { samples.map(\.gpsSpeed).max() ?? 0 }
@@ -76,17 +87,30 @@ final class SessionStore: ObservableObject {
         dir.appendingPathComponent("\(s.id.uuidString).json")
     }
 
-    /// Export CSV (1 ligne par point GPS) pour analyse dans Excel, Python, etc.
+    /// Export CSV (télémétrie moteur à la fréquence OBD) pour Excel, Python, MoTeC…
     func exportCSV(_ s: Session) -> URL? {
         func f(_ v: Double?, _ d: Int) -> String {
             guard let v else { return "" }
             return String(format: "%.\(d)f", v)
         }
-        var out = "time_s,lap,lat,lon,gps_speed_kmh,obd_speed_kmh,rpm,throttle_pct,coolant_c\n"
-        for x in s.samples {
-            let row = [f(x.t, 3), String(x.lap), f(x.lat, 7), f(x.lon, 7), f(x.gpsSpeed, 1),
-                       f(x.obdSpeed, 0), f(x.rpm, 0), f(x.throttle, 1), f(x.coolant, 0)]
-            out += row.joined(separator: ",") + "\n"
+        var out: String
+        if let e = s.engine, !e.isEmpty {
+            var present = Set<String>()
+            for x in e { present.formUnion(x.v.keys) }
+            let keys = PID.allCases.map { $0.spec.key }.filter { present.contains($0) }
+            out = (["time_s", "lap", "lat", "lon", "gps_speed_kmh"] + keys).joined(separator: ",") + "\n"
+            for x in e {
+                let row = [f(x.t, 3), String(x.lap), f(x.lat, 7), f(x.lon, 7), f(x.gs, 1)]
+                    + keys.map { f(x.v[$0], 3) }
+                out += row.joined(separator: ",") + "\n"
+            }
+        } else {
+            out = "time_s,lap,lat,lon,gps_speed_kmh,speed,rpm,throttle,coolant\n"
+            for x in s.samples {
+                let row = [f(x.t, 3), String(x.lap), f(x.lat, 7), f(x.lon, 7), f(x.gpsSpeed, 1),
+                           f(x.obdSpeed, 0), f(x.rpm, 0), f(x.throttle, 1), f(x.coolant, 0)]
+                out += row.joined(separator: ",") + "\n"
+            }
         }
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd_HHmm"

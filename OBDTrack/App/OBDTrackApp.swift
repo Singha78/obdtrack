@@ -22,6 +22,8 @@ struct OBDTrackApp: App {
                     location.onUpdate = { loc in
                         MainActor.assumeIsolated { lap.process(loc, obd: obd) }
                     }
+                    // Chaque cycle OBD alimente la télémétrie moteur
+                    obd.onCycle = { values in lap.recordEngine(values) }
                 }
         }
     }
@@ -32,6 +34,8 @@ struct ContentView: View {
         TabView {
             DashboardView()
                 .tabItem { Label("Moteur", systemImage: "gauge.with.dots.needle.67percent") }
+            RaceView()
+                .tabItem { Label("Piste", systemImage: "flag.2.crossed") }
             LapTimerView()
                 .tabItem { Label("Chrono", systemImage: "stopwatch") }
             SessionsView()
