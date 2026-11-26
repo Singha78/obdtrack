@@ -1,0 +1,43 @@
+name: OBDTrack
+options:
+  bundleIdPrefix: fr.etiennelangle
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  OBDTrack:
+    type: application
+    platform: iOS
+    sources:
+      - path: OBDTrack
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: fr.etiennelangle.obdtrack
+        PRODUCT_NAME: OBDTrack
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+    info:
+      path: Support/Info.plist
+      properties:
+        CFBundleDisplayName: OBD Track
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIBackgroundModes:
+          - location
+          - bluetooth-central
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSBluetoothAlwaysUsageDescription: "Le Bluetooth sert à lire les données moteur via l'adaptateur OBD2."
+        NSLocationWhenInUseUsageDescription: "Le GPS sert à chronométrer tes tours et à tracer ta trajectoire sur circuit."
+        NSLocationAlwaysAndWhenInUseUsageDescription: "Le GPS continue d'enregistrer si l'écran se verrouille pendant une session."
+        NSLocalNetworkUsageDescription: "Le réseau local sert à joindre un adaptateur OBD2 WiFi."
